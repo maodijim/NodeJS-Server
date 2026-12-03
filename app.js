@@ -86,7 +86,16 @@ app.post('/',function(req,response){
         //  });
       });
     }
-  }request.post('https://www.worldelectronicaccessory.com/WebSale/localChange.php',{form:{deviceNum:deviceNum,status:deviceStatus,uid:uid,iv:iv1}});
+  }
+  request.post('https://www.wswitch.net/localChange.php', {
+    form: {deviceNum:deviceNum,status:deviceStatus,uid:uid,iv:iv1}
+  }, function(err, res) {
+    if (err) {
+      console.error('Cloud status sync failed:', err.message);
+    } else if (res.statusCode < 200 || res.statusCode >= 300) {
+      console.error('Cloud status sync failed: HTTP ' + res.statusCode);
+    }
+  });
   response.send('file');
 });
 
