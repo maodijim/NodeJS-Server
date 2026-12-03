@@ -6,6 +6,7 @@ var express = require('express');
 var router = express.Router();
 var fs = require('fs');
 var util = require('util');
+var https = require('https');
 var request = require('request');
 var bodyParser = require('body-parser');
 const exec = require('child_process').exec;
@@ -15,6 +16,8 @@ var path = require('path');
 var crypto = require("crypto");
 var mysql = require('mysql');
 var functions = require('./functions');
+var cloudAgent = new https.Agent({keepAlive: true});
+var debug = util.debuglog('mqtt');
 
 module.exports = {
   //var timeFrame = 1800;
@@ -60,7 +63,9 @@ module.exports = {
         newData.push({status:data.devices[i].status,nickname:data.devices[i].nickname});
       }
       newData = JSON.stringify(newData);
-      request.post({url:url,form:{data:newData,uid:uid,iv:iv1},timeout:10000,followRedirect:false},function(err,res,body){
+      var lookupStarted = Date.now();
+      request.post({url:url,form:{data:newData,uid:uid,iv:iv1},agent:cloudAgent,timeout:10000,followRedirect:false},function(err,res,body){
+        debug('Cloud status lookup took %d ms', Date.now() - lookupStarted);
         if (!err && res.statusCode === 200) {
           body = typeof body === 'string' ? body.trim() : '';
           if(body == 'match'){
@@ -96,18 +101,21 @@ module.exports = {
               return;
             }
             if (data.devices.length === json.length) {
+              var repeatCodes = [];
               for(var i=0;i<data.devices.length;i++){
                 var device = data.devices[i];
                 var status = json[i].status;
                 if (status === "ON" || status === "OFF") {
+                  var code = status === "ON" ? device.codeON : device.codeOFF;
                   if (device.status !== status) {
                     device.status = status;
+                    functions.sendRfCode(code);
                     connection.query("UPDATE `devices` SET `status`=? where codeON=?",[status,device.codeON],function(err,rows,fields){
                       if(err) throw err;
                     });
+                  } else {
+                    repeatCodes.push(code);
                   }
-                  var code = status === "ON" ? device.codeON : device.codeOFF;
-                  functions.sendRfCode(code);
                 }
 
                 //Change Nick Name
@@ -122,7 +130,10 @@ module.exports = {
                  });*/
                 }
               }
-
+              // Send actual changes first, then resend codes for states that already match.
+              repeatCodes.forEach(function (code) {
+                functions.sendRfCode(code);
+              });
             } else {
               console.log('MQTT status lookup returned a different device count; syncing the device list.');
               connection.query("truncate table devices",function(err,rows,fields){
