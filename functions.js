@@ -2,7 +2,9 @@ var fs = require('fs'),
 request = require('request'),
 bodyParser = require('body-parser'),
 crypto = require("crypto");
-const exec = require('child_process').exec;
+const execFile = require('child_process').execFile;
+var path = require('path');
+var async = require('async');
 const spawn = require('child_process').spawn;
 var crypto = require("crypto");
 var mysql = require('mysql');
@@ -14,7 +16,21 @@ var connection = mysql.createConnection({
   database : 'switches'
 });
 
+// Let each codesend process release the GPIO pin before starting the next one.
+var rfQueue = async.queue(function (code, done) {
+  execFile('python3', [path.join(__dirname, 'codesend'), '-p', '120', String(code)], function (err, stdout, stderr) {
+    if (err) {
+      console.error('RF send failed:', (stderr || '').trim() || err.message);
+    }
+    done();
+  });
+}, 1);
+
 module.exports = {
+
+  sendRfCode: function (code) {
+    rfQueue.push(code);
+  },
 
   // Encrypt data
   encryt: function (string,iv){

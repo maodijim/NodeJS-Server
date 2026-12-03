@@ -32,7 +32,6 @@ deviceNum = null,
 file = null,
 readData = null,
 count = null,
-code = null,
 command = null,
 wpa_config = '/etc/wpa_supplicant/wpa_supplicant.conf';
 var url = 'https://www.wswitch.net/jsonTest.php';
@@ -63,13 +62,7 @@ app.post('/',function(req,response){
         if(err) throw err;
       });
       //  count = readData.devices.length;
-      code = readData.devices[deviceNum].codeON;
-      command = 'python3 codesend -p 120 ' + code;
-      exec(command,function(error,stdout,stderr){
-        //  fs.writeFile('file',writeData,(err) => {
-        //    if (err) throw err;
-        //  });
-      });
+      functions.sendRfCode(readData.devices[deviceNum].codeON);
 
     }else if(deviceStatus == 'OFF'){
       readData.devices[deviceNum].status = 'OFF';
@@ -78,13 +71,7 @@ app.post('/',function(req,response){
         if(err) throw err;
       });
       //count = readData.devices.length;
-      code = readData.devices[deviceNum].codeOFF;
-      command = 'python3 codesend -p 120 '+ code;
-      exec(command,function(error,stdout,stderr){
-        //  fs.writeFile('file',writeData,(err) => {
-        //    if (err) throw err;
-        //  });
-      });
+      functions.sendRfCode(readData.devices[deviceNum].codeOFF);
     }
   }
   request.post('https://www.wswitch.net/localChange.php', {

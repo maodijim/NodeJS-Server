@@ -55,6 +55,7 @@ module.exports = {
       request.post({url:url,form:{data:newData,uid:uid,iv:iv1}},function(err,res,body){
         if (!err && res.statusCode === 200) {
           if(body == 'match'){
+            console.log('MQTT status lookup returned match; no device command received.');
           }else if (body == 'update') {
             //Update New Version Software
             execSync('git checkout .');
@@ -74,21 +75,31 @@ module.exports = {
             }
           }
           else{
-            var json = JSON.parse(body);
+            var json;
+            try {
+              json = JSON.parse(body);
+            } catch (parseError) {
+              console.error('MQTT status lookup did not return valid JSON:', parseError.message);
+              return;
+            }
+            if (!Array.isArray(json)) {
+              console.error('MQTT status lookup did not return a device list.');
+              return;
+            }
             if(data.devices.length == json.length){
               for(var i=0;i<data.devices.length;i++){
-                 var device = data.devices[i];
-                 var status = json[i].status;
-                 if (status === "ON" || status === "OFF") {
-                   if (device.status !== status) {
-                     device.status = status;
-                     connection.query("UPDATE `devices` SET `status`=? where codeON=?",[status,device.codeON],function(err,rows,fields){
-                       if(err) throw err;
-                     });
-                   }
-                   var code = status === "ON" ? device.codeON : device.codeOFF;
-                   exec('python3 codesend -p 120 ' + code);
-                 }
+                var device = data.devices[i];
+                var status = json[i].status;
+                if (status === "ON" || status === "OFF") {
+                  if (device.status !== status) {
+                    device.status = status;
+                    connection.query("UPDATE `devices` SET `status`=? where codeON=?",[status,device.codeON],function(err,rows,fields){
+                      if(err) throw err;
+                    });
+                  }
+                  var code = status === "ON" ? device.codeON : device.codeOFF;
+                  functions.sendRfCode(code);
+                }
 
                 //Change Nick Name
                 if(data.devices[i].nickname != json[i].nickname){
@@ -122,6 +133,8 @@ module.exports = {
             //fs.writeFileSync('file',writeData);
           }
         }
+      } else {
+        console.error('MQTT status lookup failed:', err ? err.message : 'HTTP ' + res.statusCode);
       }
     });
   }
