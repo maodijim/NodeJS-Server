@@ -18,7 +18,15 @@ var connection = mysql.createConnection({
 });
 
 // Let each codesend process release the GPIO pin before starting the next one.
-var rfQueue = async.queue(function (job, done) {
+var pendingRepeats = new Map();
+var rfQueue = async.priorityQueue(function (job, done) {
+  if (job.repeat) {
+    if (pendingRepeats.get(job.deviceKey) !== job) {
+      done();
+      return;
+    }
+    pendingRepeats.delete(job.deviceKey);
+  }
   var started = Date.now();
   debug('RF send waited %d ms in the queue', started - job.queuedAt);
   execFile('python3', [path.join(__dirname, 'codesend'), '-p', '120', String(job.code)], function (err, stdout, stderr) {
@@ -32,8 +40,20 @@ var rfQueue = async.queue(function (job, done) {
 
 module.exports = {
 
-  sendRfCode: function (code) {
-    rfQueue.push({code: code, queuedAt: Date.now()});
+  sendRfCode: function (code, options) {
+    var job = {
+      code: code,
+      queuedAt: Date.now(),
+      deviceKey: options && String(options.deviceKey),
+      repeat: options && options.repeat
+    };
+    // A fresh response replaces any resend that has not started for this device.
+    if (job.repeat) {
+      pendingRepeats.set(job.deviceKey, job);
+    } else if (job.deviceKey !== undefined) {
+      pendingRepeats.delete(job.deviceKey);
+    }
+    rfQueue.push(job, job.repeat ? 1 : 0);
   },
 
   // Encrypt data

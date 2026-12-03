@@ -18,11 +18,26 @@ var mysql = require('mysql');
 var functions = require('./functions');
 var cloudAgent = new https.Agent({keepAlive: true});
 var debug = util.debuglog('mqtt');
+var lookupInProgress = false;
+var lookupPending = false;
+
+function finishLookup() {
+  lookupInProgress = false;
+  if (lookupPending) {
+    lookupPending = false;
+    module.exports.update();
+  }
+}
 
 module.exports = {
   //var timeFrame = 1800;
   update: function(){
-    var connection = mysql.createConnection(functions.connect);
+    // The cloud returns a snapshot. Read it once more if clicks arrive mid-sync.
+    if (lookupInProgress) {
+      lookupPending = true;
+      return;
+    }
+    lookupInProgress = true;
     var url = 'https://www.wswitch.net/jsonTest.php';
     //var file = fs.readFileSync('/home/pi/Public/NodeJS-Server/file','utf8');
     var data;
@@ -31,6 +46,7 @@ module.exports = {
       data = JSON.parse(file);
     } catch (error) {
       console.error('MQTT could not read local device status:', error.message);
+      finishLookup();
       return;
     }
     var newData =[];
@@ -38,12 +54,26 @@ module.exports = {
     var iv = crypto.randomBytes(16);
     var iv1 = iv.toString('hex');
     var uid = functions.encryt(id,iv);
+    var connection = mysql.createConnection(functions.connect);
+
+    function postStatus(statusData, callback) {
+      var lookupStarted = Date.now();
+      request.post({url:url,form:{data:statusData,uid:uid,iv:iv1},agent:cloudAgent,timeout:10000,followRedirect:false},function(err,res,body){
+        debug('Cloud status lookup took %d ms', Date.now() - lookupStarted);
+        try {
+          callback(err,res,body);
+        } finally {
+          // Drain database updates so the next lookup compares against fresh local states.
+          connection.end(finishLookup);
+        }
+      });
+    }
 
     if(data.devices.length == 0){
       connection.query("truncate table devices",function(err,rows,fields){
         if(err) throw err;
       });
-      request.post({url:url,form:{data:'empty',uid:uid,iv:iv1}},function(err,res,body){
+      postStatus('empty',function(err,res,body){
         //Server Changed
         if (!err && res.statusCode === 200 && body != 'empty') {
           var json = JSON.parse(body);
@@ -63,9 +93,7 @@ module.exports = {
         newData.push({status:data.devices[i].status,nickname:data.devices[i].nickname});
       }
       newData = JSON.stringify(newData);
-      var lookupStarted = Date.now();
-      request.post({url:url,form:{data:newData,uid:uid,iv:iv1},agent:cloudAgent,timeout:10000,followRedirect:false},function(err,res,body){
-        debug('Cloud status lookup took %d ms', Date.now() - lookupStarted);
+      postStatus(newData,function(err,res,body){
         if (!err && res.statusCode === 200) {
           body = typeof body === 'string' ? body.trim() : '';
           if(body == 'match'){
@@ -101,20 +129,18 @@ module.exports = {
               return;
             }
             if (data.devices.length === json.length) {
-              var repeatCodes = [];
               for(var i=0;i<data.devices.length;i++){
                 var device = data.devices[i];
                 var status = json[i].status;
                 if (status === "ON" || status === "OFF") {
                   var code = status === "ON" ? device.codeON : device.codeOFF;
-                  if (device.status !== status) {
+                  var repeat = device.status === status;
+                  functions.sendRfCode(code, {deviceKey: device.codeON, repeat: repeat});
+                  if (!repeat) {
                     device.status = status;
-                    functions.sendRfCode(code);
                     connection.query("UPDATE `devices` SET `status`=? where codeON=?",[status,device.codeON],function(err,rows,fields){
                       if(err) throw err;
                     });
-                  } else {
-                    repeatCodes.push(code);
                   }
                 }
 
@@ -130,10 +156,6 @@ module.exports = {
                  });*/
                 }
               }
-              // Send actual changes first, then resend codes for states that already match.
-              repeatCodes.forEach(function (code) {
-                functions.sendRfCode(code);
-              });
             } else {
               console.log('MQTT status lookup returned a different device count; syncing the device list.');
               connection.query("truncate table devices",function(err,rows,fields){
@@ -152,6 +174,5 @@ module.exports = {
         }
       });
     }
-    //connection.end();
   }
 }
