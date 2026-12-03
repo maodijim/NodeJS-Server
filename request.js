@@ -9,7 +9,9 @@ var util = require('util');
 var request = require('request');
 var bodyParser = require('body-parser');
 const exec = require('child_process').exec;
+const execFileSync = require('child_process').execFileSync;
 const execSync = require('child_process').execSync;
+var path = require('path');
 var crypto = require("crypto");
 var mysql = require('mysql');
 var functions = require('./functions');
@@ -20,8 +22,14 @@ module.exports = {
     var connection = mysql.createConnection(functions.connect);
     var url = 'https://www.wswitch.net/jsonTest.php';
     //var file = fs.readFileSync('/home/pi/Public/NodeJS-Server/file','utf8');
-    var file = execSync('python ./functions.py').toString();
-    var data = JSON.parse(file);
+    var data;
+    try {
+      var file = execFileSync('python', [path.join(__dirname, 'functions.py')], {encoding: 'utf8'});
+      data = JSON.parse(file);
+    } catch (error) {
+      console.error('MQTT could not read local device status:', error.message);
+      return;
+    }
     var newData =[];
     var id = data.id;
     var iv = crypto.randomBytes(16);
@@ -52,8 +60,9 @@ module.exports = {
         newData.push({status:data.devices[i].status,nickname:data.devices[i].nickname});
       }
       newData = JSON.stringify(newData);
-      request.post({url:url,form:{data:newData,uid:uid,iv:iv1}},function(err,res,body){
+      request.post({url:url,form:{data:newData,uid:uid,iv:iv1},timeout:10000,followRedirect:false},function(err,res,body){
         if (!err && res.statusCode === 200) {
+          body = typeof body === 'string' ? body.trim() : '';
           if(body == 'match'){
             console.log('MQTT status lookup returned match; no device command received.');
           }else if (body == 'update') {
@@ -86,7 +95,7 @@ module.exports = {
               console.error('MQTT status lookup did not return a device list.');
               return;
             }
-            if(data.devices.length == json.length){
+            if (data.devices.length === json.length) {
               for(var i=0;i<data.devices.length;i++){
                 var device = data.devices[i];
                 var status = json[i].status;
@@ -109,35 +118,29 @@ module.exports = {
                     if(err) throw err;
                   });
                   /*fs.writeFile('file',writeData,(err) => {
-                  if (err) console.log(err);;
-                });*/
+                   if (err) console.log(err);;
+                 });*/
+                }
               }
 
-            }
-          }else{
-            //Server Changed
-            connection.query("truncate table devices",function(err,rows,fields){
-              if(err) throw err;
-            });
-            if(data.devices.length == 0){
-              var writeData = JSON.stringify(data);
-            }else{
-              data.devices = json;
-              for(var i=0;i<data.devices.length;i++){
-                var writeData = JSON.stringify(data);
-                connection.query("INSERT INTO `devices` (`device`,`status`,`codeON`,`codeOFF`,`nickname`) values (?,?,?,?,?)",[data.devices[i].device,data.devices[i].status,data.devices[i].codeON,data.devices[i].codeOFF,data.devices[i].nickname],function(err,rows,fields){
+            } else {
+              console.log('MQTT status lookup returned a different device count; syncing the device list.');
+              connection.query("truncate table devices",function(err,rows,fields){
+                if(err) throw err;
+              });
+              for(var i=0;i<json.length;i++){
+                var device = json[i];
+                connection.query("INSERT INTO `devices` (`device`,`status`,`codeON`,`codeOFF`,`nickname`) values (?,?,?,?,?)",[device.device,device.status,device.codeON,device.codeOFF,device.nickname],function(err,rows,fields){
                   if(err) throw err;
                 });
               }
             }
-            //fs.writeFileSync('file',writeData);
           }
+        } else {
+          console.error('MQTT status lookup failed:', err ? err.message : 'HTTP ' + res.statusCode);
         }
-      } else {
-        console.error('MQTT status lookup failed:', err ? err.message : 'HTTP ' + res.statusCode);
-      }
-    });
+      });
+    }
+    //connection.end();
   }
-  //connection.end();
- }
 }

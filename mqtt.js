@@ -1,4 +1,3 @@
-var spawn = require('child_process').spawn;
 var exec = require('child_process').exec;
 var functions = require('./functions');
 var mysql = require('mysql');
@@ -7,22 +6,38 @@ var crypto = require("crypto");
 var cron = require('crontab');
 var mqtt = require('mqtt');
 var fs = require('fs');
-var configs = JSON.parse(fs.readFileSync('config.json', 'utf8'))
-var client = mqtt.connect('mqtt://wswitch.net', {username: configs.mqtt_user, password: configs.mqtt_pass})
+var configs = JSON.parse(fs.readFileSync('config.json', 'utf8'));
 
 var connection = mysql.createConnection(functions.connect);
 
 connection.query("SELECT * FROM id;",function(err,rows,fields){
   if(err) throw err;
   var id = crypto.createHash('sha1').update(rows[0].id).digest('hex');
-  //const mqtt = spawn('mosquitto_sub',['-h','52.201.197.194','-t',id,'-v']);
+  var client = mqtt.connect('mqtt://wswitch.net', {
+    username: configs.mqtt_user,
+    password: configs.mqtt_pass,
+    resubscribe: false
+  });
+  client.on('error', function (error) {
+    console.error('MQTT broker error:', error.message);
+  });
   client.on('connect', function () {
-    client.subscribe(id)
-  })
+    client.subscribe(id, function (error, granted) {
+      if (error) {
+        console.error('MQTT subscription failed:', error.message);
+      } else if (!granted || !granted.length || granted[0].qos === 128) {
+        console.error('MQTT broker rejected the device subscription.');
+      } else {
+        console.log('MQTT subscribed to the device topic.');
+      }
+    });
+  });
 
   client.on('message',function(topic,message){
+    if (topic !== id) return;
     var result = message.toString().split(" ");
     if(result[0].includes("change")){
+      console.log('MQTT change received; checking cloud status.');
       statusChange.update();
     }else if (result[0].includes("time:")) {
         var schedule = result[0].substring(5).split(/-|\n/);
